@@ -25,7 +25,8 @@ OUTPUT_COLUMNS = [
     "trakcing_id",
     "shipperName",
     "created_time",
-    "scanned_time",
+    "first_scanned_time",
+    "last_scanned_time",
     "out_for_delivery_time",
     "attempted_time",
     "failed_route",
@@ -234,6 +235,16 @@ def first_event_by_predicate(events: list[dict[str, Any]], predicate) -> dict[st
     return with_ts[0][2]
 
 
+def last_event_by_predicate(events: list[dict[str, Any]], predicate) -> dict[str, Any] | None:
+    filtered = [e for e in events if predicate(e)]
+    if not filtered:
+        return None
+
+    with_ts = [(event_ts(e), idx, e) for idx, e in enumerate(filtered)]
+    with_ts.sort(key=lambda x: (-1 if x[0] is None else x[0], x[1]))
+    return with_ts[-1][2]
+
+
 def extract_shipper_name_from_events(events: list[dict[str, Any]]) -> str:
     for event in events:
         item = event.get("item")
@@ -249,16 +260,22 @@ def build_row(tracking_id: str, payload: dict[str, Any]) -> dict[str, str]:
     shipper_name = extract_shipper_name_from_events(events)
 
     created_evt = first_event_by_predicate(events, lambda e: event_type(e) == "label")
-    scanned_evt = first_event_by_predicate(
-        events,
-        lambda e: str(e.get("description", "")).strip().lower().startswith("scan at"),
+    scanned_predicate = lambda e: (
+        (desc := str(e.get("description", "")).strip().lower()).startswith("scan at")
+        or desc.startswith("scanned at")
     )
+    first_scanned_evt = first_event_by_predicate(
+        events,
+        scanned_predicate,
+    )
+    last_scanned_evt = last_event_by_predicate(events, scanned_predicate)
     ofd_evt = first_event_by_predicate(events, lambda e: event_type(e) in {"out-for-delivery", "ofd", "outfordelivery"})
     fail_evt = first_event_by_predicate(events, lambda e: event_type(e) in {"fail", "failed", "failure"})
     success_evt = first_event_by_predicate(events, lambda e: event_type(e) in {"success", "delivered"})
 
     created_time = to_local_dt(event_ts(created_evt) if created_evt else None)
-    scanned_time = to_local_dt(event_ts(scanned_evt) if scanned_evt else None)
+    first_scanned_time = to_local_dt(event_ts(first_scanned_evt) if first_scanned_evt else None)
+    last_scanned_time = to_local_dt(event_ts(last_scanned_evt) if last_scanned_evt else None)
     out_for_delivery_time = to_local_dt(event_ts(ofd_evt) if ofd_evt else None)
     attempted_time = to_local_dt(event_ts(fail_evt) if fail_evt else None)
     delivered_time = to_local_dt(event_ts(success_evt) if success_evt else None)
@@ -274,14 +291,15 @@ def build_row(tracking_id: str, payload: dict[str, Any]) -> dict[str, str]:
             or ""
         ),
         "created_time": fmt_dt(created_time),
-        "scanned_time": fmt_dt(scanned_time),
+        "first_scanned_time": fmt_dt(first_scanned_time),
+        "last_scanned_time": fmt_dt(last_scanned_time),
         "out_for_delivery_time": fmt_dt(out_for_delivery_time),
         "attempted_time": fmt_dt(attempted_time),
         "failed_route": parse_route(fail_evt.get("description")) if fail_evt else "",
         "delivered_time": fmt_dt(delivered_time),
         "success_route": parse_route(success_evt.get("description")) if success_evt else "",
-        "创建到入库时间": diff_hours(scanned_time, created_time),
-        "库内停留时间": diff_hours(out_for_delivery_time, scanned_time),
+        "创建到入库时间": diff_hours(first_scanned_time, created_time),
+        "库内停留时间": diff_hours(out_for_delivery_time, first_scanned_time),
         "尝试配送时间": diff_hours(attempted_time, out_for_delivery_time),
         "送达时间": diff_hours(delivered_time, out_for_delivery_time),
         "整体配送时间": diff_hours(delivered_time, created_time),
